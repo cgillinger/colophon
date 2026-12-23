@@ -1,6 +1,6 @@
 # Colophon — self-hosted e-book library manager with Kobo wireless sync
 
-[![Python](https://img.shields.io/badge/python-3.12-blue?logo=python&logoColor=white)](https://www.python.org/) [![Flask](https://img.shields.io/badge/flask-3.x-green?logo=flask)](https://flask.palletsprojects.com/) [![Docker](https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white)](https://www.docker.com/) [![GHCR](https://img.shields.io/badge/ghcr.io-prebuilt%20image-2496ED?logo=github&logoColor=white)](https://github.com/cgillinger/colophon/pkgs/container/colophon) [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Version](https://img.shields.io/badge/version-1.64.2-brightgreen)](https://github.com/cgillinger/colophon/releases) [![Kobo compatible](https://img.shields.io/badge/Kobo-wireless%20sync-FF6E1F?logo=rakuten&logoColor=white)](#setting-up-kobo-sync) [![OPDS + KOSync](https://img.shields.io/badge/OPDS%20%2B%20KOSync-Xteink%20%C2%B7%20KOReader-555?logo=bookstack&logoColor=white)](#setting-up-an-opds-e-reader-xteink-crosspoint-koreader)
+[![Python](https://img.shields.io/badge/python-3.12-blue?logo=python&logoColor=white)](https://www.python.org/) [![Flask](https://img.shields.io/badge/flask-3.x-green?logo=flask)](https://flask.palletsprojects.com/) [![Docker](https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white)](https://www.docker.com/) [![GHCR](https://img.shields.io/badge/ghcr.io-prebuilt%20image-2496ED?logo=github&logoColor=white)](https://github.com/cgillinger/colophon/pkgs/container/colophon) [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Version](https://img.shields.io/badge/version-1.64.3-brightgreen)](https://github.com/cgillinger/colophon/releases) [![Kobo compatible](https://img.shields.io/badge/Kobo-wireless%20sync-FF6E1F?logo=rakuten&logoColor=white)](#setting-up-kobo-sync) [![OPDS + KOSync](https://img.shields.io/badge/OPDS%20%2B%20KOSync-Xteink%20%C2%B7%20KOReader-555?logo=bookstack&logoColor=white)](#setting-up-an-opds-e-reader-xteink-crosspoint-koreader)
 
 **Colophon** is a self-hosted web app that turns a folder of e-book files into a clean, browsable library and syncs it to a Kobo e-reader over WiFi — or to any e-reader that speaks OPDS and KOSync, such as an Xteink running CrossPoint, or KOReader.
 
@@ -268,6 +268,12 @@ settings.
 | OpenAI | `https://api.openai.com/v1/chat/completions` | Pay as you go |
 | DeepSeek | `https://api.deepseek.com/v1/chat/completions` | Very cheap |
 | Ollama (local) | `http://localhost:11434/v1/chat/completions` | Free, no key |
+| llama.cpp or another local server | `http://<machine>:<port>/v1/chat/completions` | Free, no key |
+
+A model on your own network (localhost, a LAN or Tailscale address) needs no
+key. Colophon also asks it to answer without reasoning first, since a
+reasoning model otherwise spends its time and token budget thinking and the
+answer arrives late or empty. That request is tested with llama.cpp only.
 
 **If the AI stops answering, change the model first.** Mistral's free plan does
 not include every model. A model outside the plan returns error 429, which

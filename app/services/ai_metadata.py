@@ -1,5 +1,7 @@
 # Colophon – e-book metadata manager
+import ipaddress
 import json
+from urllib.parse import urlparse
 import logging
 from datetime import datetime
 
@@ -287,7 +289,7 @@ def _detect_provider(url: str) -> str:
         return "deepseek"
     if "anthropic" in url:
         return "anthropic"
-    if "localhost" in url or "127.0.0.1" in url or "ollama" in url:
+    if _url_is_local(url) or "ollama" in url:
         return "local"
     return "custom"
 
@@ -338,6 +340,7 @@ def test_ai_connection() -> dict:
         "model": model,
         "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
         "max_tokens": 5,
+        **_local_model_options(api_url),
     }
 
     try:
@@ -412,6 +415,7 @@ def fetch_ai_suggestions(item: LibraryItem, fields=None, override_values=None) -
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "response_format": {"type": "json_object"},
+        **_local_model_options(api_url),
     }
 
     try:
@@ -513,9 +517,71 @@ def ai_is_configured() -> bool:
     return bool((get_setting("AI_API_KEY") or "").strip()) or _is_local_endpoint()
 
 
+_LOCAL_HOST_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa")
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")  # Tailscale addresses live here
+
+
+def _url_is_local(url: str) -> bool:
+    """True when the endpoint is a machine on the user's own network.
+
+    A model served at home is rarely on the same host as Colophon — Colophon
+    sits in a container on a server, the model on whichever machine has the
+    graphics card — so "local" has to mean the private network, not just
+    localhost: loopback, private and link-local addresses, the 100.64/10
+    range Tailscale hands out, and names that only resolve inside a LAN
+    (a bare hostname such as "ollama", or *.local / *.lan / *.internal).
+    """
+    try:
+        host = (urlparse((url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return "." not in host or host.endswith(_LOCAL_HOST_SUFFIXES)
+    return ip.is_loopback or ip.is_private or ip.is_link_local or ip in _CGNAT
+
+
 def _is_local_endpoint() -> bool:
-    url = (get_setting("AI_API_URL") or "").lower()
-    return "localhost" in url or "127.0.0.1" in url
+    return _url_is_local(get_setting("AI_API_URL") or "")
+
+
+def _local_model_options(api_url: str) -> dict:
+    """Extra request fields for a model served on the user's own network.
+
+    Open-weight models served at home are often reasoning models. Their
+    thinking is spent out of the same token budget and the same timeout as
+    the answer: explain_word_in_context()'s 300 tokens ran out before a
+    single word of the explanation was written (empty or cut-off answer),
+    and metadata suggestions overran the 30 s timeout. None of the tasks
+    here need the reasoning, so it is switched off. The field is the one
+    llama.cpp's server reads; cloud providers never see it, since some
+    reject fields they do not know.
+    """
+    if _url_is_local(api_url):
+        return {"chat_template_kwargs": {"enable_thinking": False}}
+    return {}
+
+
+def _as_book_id(value):
+    """A book id from a model's answer as an int, or None if it is not one.
+
+    Models sometimes return the ids they were given as strings ("12" for
+    12). Read strictly, every such book was dropped and the whole proposal
+    came back as "unranked" with ok=True — a silent failure. Anything that
+    is not an int or a string of digits (a list, a dict, a bool, "book 12")
+    is still refused, which also keeps unhashable values away from the set
+    tests in the callers.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdecimal():
+        return int(value.strip())
+    return None
 
 
 _EXPLAIN_PROMPT = """You are a reading companion inside an e-book reader. The reader (a native Swedish speaker reading in English) selected the word "{word}" in this sentence:
@@ -554,6 +620,7 @@ def explain_word_in_context(word, sentence, item=None):
             ),
         }],
         "max_tokens": 300,
+        **_local_model_options(api_url),
     }
 
     try:
@@ -622,6 +689,7 @@ def adjudicate_author_names(name_a: str, name_b: str) -> dict:
             "content": _ADJUDICATE_PROMPT.format(a=name_a, b=name_b),
         }],
         "response_format": {"type": "json_object"},
+        **_local_model_options(api_url),
     }
 
     try:
@@ -748,6 +816,7 @@ def propose_series_order(books, series_hint=None, known_series=None) -> dict:
             ),
         }],
         "response_format": {"type": "json_object"},
+        **_local_model_options(api_url),
     }
 
     try:
@@ -791,10 +860,11 @@ def propose_series_order(books, series_hint=None, known_series=None) -> dict:
     for entry in parsed.get("books") or []:
         if not isinstance(entry, dict):
             continue
-        book_id = entry.get("id")
-        # A list or dict here is unhashable and blows up the set test below
-        # with a TypeError — a 500 handed to us by an answer we don't control.
-        if not isinstance(book_id, int):
+        # A list or dict here is unhashable and would blow up the set test
+        # below with a TypeError — a 500 handed to us by an answer we don't
+        # control. _as_book_id() turns those into None.
+        book_id = _as_book_id(entry.get("id"))
+        if book_id is None:
             continue
         if book_id not in input_id_set or book_id in seen:
             continue
@@ -814,7 +884,8 @@ def propose_series_order(books, series_hint=None, known_series=None) -> dict:
     not_in_series = []
     nis_seen = set()
     for book_id in parsed.get("not_in_series") or []:
-        if not isinstance(book_id, int):
+        book_id = _as_book_id(book_id)
+        if book_id is None:
             continue
         if book_id in input_id_set and book_id not in nis_seen:
             not_in_series.append(book_id)
@@ -903,6 +974,7 @@ def propose_author_series(books, known_series=None) -> dict:
             ),
         }],
         "response_format": {"type": "json_object"},
+        **_local_model_options(api_url),
     }
 
     try:
@@ -938,6 +1010,9 @@ def propose_author_series(books, known_series=None) -> dict:
 
     standalone = []
     for book_id in parsed.get("standalone") or []:
+        book_id = _as_book_id(book_id)
+        if book_id is None:
+            continue
         if book_id in input_id_set and book_id not in claimed:
             standalone.append(book_id)
             claimed.add(book_id)
@@ -961,8 +1036,8 @@ def propose_author_series(books, known_series=None) -> dict:
         for book_entry in entry.get("books") or []:
             if not isinstance(book_entry, dict):
                 continue
-            book_id = book_entry.get("id")
-            if not isinstance(book_id, int):
+            book_id = _as_book_id(book_entry.get("id"))
+            if book_id is None:
                 continue
             if book_id not in input_id_set or book_id in claimed:
                 continue

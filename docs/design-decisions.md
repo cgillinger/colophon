@@ -374,6 +374,15 @@ and how to add languages in [`docs/reader-dictionary-lookup.md`](docs/reader-dic
 
 **Reading-state sync gotchas live in [`docs/kobo-reading-state-sync.md`](docs/kobo-reading-state-sync.md)** — read it before touching `reading_state.py` or the Kobo PUT/DTO paths. It records the conflict-resolution rules (monotonic status + furthest-read-wins, v1.28.1), the full-Location round-trip (`read_location_json`, v1.28.2 — `Source` is the chapter file, never the book UUID), the content-vs-progress re-download distinction, why sideloaded books (foreign v4 UUIDs) can't sync, and a symptom→cause triage table.
 
+## Home-served AI models (v1.64.3)
+
+Measured 2026-12-23 against llama.cpp with two open-weight reasoning models. With Colophon unchanged the word explanation came back empty or cut off (the reasoning used up `max_tokens: 300`) and three of four metadata suggestions overran the 30 s timeout; with reasoning off, all 68 calls of the faster model finished inside the limits. Two rules follow, both in `services/ai_metadata.py`:
+
+- **A model on the user's own network is asked not to reason** (`_local_model_options` adds `chat_template_kwargs: {"enable_thinking": false}`). "Own network" is `_url_is_local`: loopback, private, link-local and 100.64/10 (Tailscale) addresses, bare hostnames, `*.local`/`*.lan`/`*.internal`. It is deliberately not just localhost — Colophon runs in a container, the model on the machine with the graphics card. Cloud providers never get the field; some reject fields they do not know. The field is llama.cpp's; whether other local servers (Ollama included) honour or even accept it is untested. `ai_is_configured()` uses the same test, so a LAN endpoint needs no API key.
+- **Book ids in an answer are read through `_as_book_id`**, which accepts `12` and `"12"` and nothing else. A model that returned its ids as strings used to get `ok: true` with every book unranked. The `standalone` list in `propose_author_series` had no type guard at all before this.
+
+Tests: `tests/test_ai_local_model.py`.
+
 ## Known test failures (as of v1.61.3)
 
 A clean run was *790 passed, 10 failed, 1 skipped*. The 10 are not regressions — `test_quality.py` (6) and `test_scoring.py` (3) assert Swedish reason/warning substrings the code now emits in English, and `test_scanner.py::...test_does_not_overwrite_manual_metadata` expects a `manual_metadata` guard the scanner no longer applies. Fixing them (decide SV vs EN reasons, confirm scanner intent) is a separate cleanup.
