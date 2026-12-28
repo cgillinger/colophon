@@ -51,6 +51,14 @@ def revoke_device(device_id: int) -> bool:
     device = ReaderDevice.query.get(device_id)
     if device is None:
         return False
+    # SQLite reuses a rowid once the highest row is deleted: the next reader
+    # paired must not inherit what this one last reported
+    # (services/device_positions.py).
+    from app.models import DevicePosition
+
+    DevicePosition.query.filter_by(device_kind="reader", device_id=device_id).delete(
+        synchronize_session=False
+    )
     db.session.delete(device)
     db.session.commit()
     return True

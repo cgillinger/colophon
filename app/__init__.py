@@ -28,6 +28,7 @@ from app.services.database import (
     ensure_app_settings_table,
     ensure_author_tables,
     ensure_database_columns,
+    ensure_device_positions_table,
     ensure_device_transfers_table,
     ensure_kobo_book_states_table,
     ensure_kobo_devices_table,
@@ -337,6 +338,8 @@ def create_app():
         # doesn't exist on library_items yet.
         ensure_author_tables()
         ensure_database_columns()
+        # Before create_all(): seeding happens only when the table is new.
+        ensure_device_positions_table()
         db.create_all()
         ensure_app_settings_table()
         ensure_ai_usage_log_table()

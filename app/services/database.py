@@ -688,6 +688,49 @@ def backfill_kobo_sent_timestamps():
         db.session.rollback()
 
 
+def ensure_device_positions_table():
+    """What each reader last reported (services/device_positions.py).
+
+    Must run before db.create_all(), which would otherwise create the table
+    and hide that it is new — the one moment it is seeded. Every book a Kobo
+    already holds gets a row with a NULL place ("unknown"), so its first
+    report after the upgrade is not mistaken for reading. Books a device gets
+    later have no row, so their first report counts.
+    """
+    def _exists(name):
+        return db.session.execute(text(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=:name"
+        ), {"name": name}).fetchone() is not None
+
+    if _exists("device_positions"):
+        return
+
+    db.session.execute(text("""
+        CREATE TABLE IF NOT EXISTS device_positions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_kind TEXT NOT NULL,
+            device_id INTEGER NOT NULL,
+            library_item_id INTEGER NOT NULL,
+            book_uid TEXT,
+            place TEXT,
+            reported_at DATETIME,
+            UNIQUE (device_kind, device_id, library_item_id)
+        )
+    """))
+    # A fresh database has no ledger yet, and nothing to seed.
+    if _exists("kobo_book_states") and _exists("library_items"):
+        result = db.session.execute(text(
+            "INSERT OR IGNORE INTO device_positions "
+            "(device_kind, device_id, library_item_id, book_uid) "
+            "SELECT 'kobo', s.device_id, s.library_item_id, i.book_uid "
+            "FROM kobo_book_states s "
+            "JOIN library_items i ON i.id = s.library_item_id"
+        ))
+        if result.rowcount:
+            logger.info("Seeded device_positions for %d Kobo book(s)", result.rowcount)
+    db.session.commit()
+
+
 def ensure_ai_usage_log_table():
     db.session.execute(text("""
         CREATE TABLE IF NOT EXISTS ai_usage_log (

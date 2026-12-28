@@ -17,8 +17,9 @@ own.
 
 Writes from the device go through the same helpers as the Kobo and the
 browser: ``apply_reading_state`` for progress/status (furthest-read-wins,
-monotonic status) and ``record_position`` for where the reader is. Two
-deliberate differences:
+monotonic status) and ``record_position`` for where the reader is — but only
+when the device has moved since its own previous upload
+(``services/device_positions.py``). Two deliberate differences:
 
 - The status sent is always ``Reading``. A device that pages to the end once
   must not mark a book Finished: status is monotonic, so that could only be
@@ -38,6 +39,7 @@ from functools import wraps
 from flask import Blueprint, jsonify, request
 
 from app.models import db
+from app.services.device_positions import classify, remember
 from app.services.kobo_location import location_for_offset, location_for_percent, range_for_source
 from app.services.kosync_documents import resolve
 from app.services.koreader_xpath import (
@@ -178,6 +180,22 @@ def put_progress(device):
         )
         return answer
 
+    # An upload of the place the device already reported is not reading
+    # (services/device_positions.py): it must not take the position back from
+    # a reader that has been used since.
+    raw = str(payload.get("progress") or "")
+    if raw:
+        verdict = classify("reader", device.id, item, raw)
+        remember("reader", device.id, item, raw)
+        if verdict == "same":
+            db.session.commit()
+            logger.info(
+                "KOSync PUT: book_id=%s device=%s has not moved since its last "
+                "report — ignored",
+                item.id, device.name,
+            )
+            return answer
+
     try:
         fraction = float(payload.get("percentage"))
         device_percent = max(0.0, min(100.0, fraction * 100.0))
@@ -185,7 +203,7 @@ def put_progress(device):
         device_percent = None
 
     source = offset = None
-    target = offset_for_xpath(item, str(payload.get("progress") or ""))
+    target = offset_for_xpath(item, raw)
     if target is not None:
         source, offset = target
         span = range_for_source(item, source)
@@ -207,6 +225,7 @@ def put_progress(device):
         source = loc["Source"] if loc else None
     else:
         logger.info("KOSync PUT: book_id=%s carried no usable position", item.id)
+        db.session.commit()  # the report is still remembered
         return answer
 
     location = location_for_offset(item, source, offset) if offset is not None else None
@@ -221,7 +240,7 @@ def put_progress(device):
     page = None
     if source and offset is not None:
         page = page_for_position(load_page_map(item, build=False), source, offset)
-    recorded = record_position(
+    record_position(
         item,
         source=source,
         offset=offset,
@@ -230,8 +249,8 @@ def put_progress(device):
         origin="kosync",
         page=page,
     )
-    if applied or recorded:
-        db.session.commit()
+    # Unconditional: the remembered report must persist even if nothing else did.
+    db.session.commit()
     logger.info(
         "KOSync PUT: book_id=%s device=%s percent=%.1f exact=%s progress_applied=%s",
         item.id, device.name, percent or 0.0, offset is not None, applied,

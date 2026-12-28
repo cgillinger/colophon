@@ -412,6 +412,32 @@ class KosyncDocument(db.Model):
     )
 
 
+class DevicePosition(db.Model):
+    """What one reader last reported for one book (services/device_positions.py).
+
+    A report counts as a new position only if the device has moved since its
+    own previous one. ``device_kind`` is 'kobo' or 'reader', because the two
+    device tables number their rows independently. ``place`` NULL means the
+    device had the book before this table existed. ``book_uid`` guards against
+    a reused item id, as in KosyncDocument.
+    """
+    __tablename__ = "device_positions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    device_kind = db.Column(db.Text, nullable=False)
+    device_id = db.Column(db.Integer, nullable=False)
+    library_item_id = db.Column(db.Integer, nullable=False)
+    book_uid = db.Column(db.String(64), nullable=True)
+    place = db.Column(db.Text, nullable=True)
+    reported_at = db.Column(db.DateTime, nullable=True)
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "device_kind", "device_id", "library_item_id", name="uq_device_position"
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # content_updated_at stamping
 # ---------------------------------------------------------------------------

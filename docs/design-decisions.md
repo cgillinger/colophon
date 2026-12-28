@@ -372,6 +372,8 @@ and how to add languages in [`docs/reader-dictionary-lookup.md`](docs/reader-dic
 
 **OPDS + KOSync (v1.64.0)**: a third writer of the same state. The load-bearing rule: KOSync GET answers with the *position*, never `read_progress` — CrossPoint jumps to anything further along than its own page, so the high-water mark would fling it forward. PUTs never set Finished, and a pointer whose chapter disagrees with the device's percentage is reduced to chapter level. `koreader_xpath.py` must keep mirroring CrossPoint's `ChapterXPathResolver` (see the doc below for how it was verified).
 
+**A report must be a move (v1.65.0)**: a Kobo parked since October synced and took the position back from a reader written seconds earlier; its percentage and timestamp both looked current. A Kobo or KOSync PUT now records a position only when that device has moved since its own previous report (`device_positions`), and a parked Kobo is re-asserted so it goes to the latest one. Kept out of `kobo_book_states`, whose rows belong to the delta sync.
+
 **Reading-state sync gotchas live in [`docs/kobo-reading-state-sync.md`](docs/kobo-reading-state-sync.md)** — read it before touching `reading_state.py` or the Kobo PUT/DTO paths. It records the conflict-resolution rules (monotonic status + furthest-read-wins, v1.28.1), the full-Location round-trip (`read_location_json`, v1.28.2 — `Source` is the chapter file, never the book UUID), the content-vs-progress re-download distinction, why sideloaded books (foreign v4 UUIDs) can't sync, and a symptom→cause triage table.
 
 ## Home-served AI models (v1.64.3)

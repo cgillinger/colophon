@@ -300,6 +300,7 @@ flags them; Colophon deliberately doesn't merge them on its own.
 | A book read on the Kobo **never shows as Reading** in Colophon | Either (a) sideloaded → foreign v4 UUID, silently dropped (grep the log for a `state PUT` whose UUID doesn't resolve), or (b) the Kobo hasn't synced since you read it (state is device-local until sync). |
 | A **finished** book the Kobo keeps re-reporting as Reading, logged `dropped (monotonic/older)` | Correct if you finished it — harmless. If you're genuinely re-reading, use the reset action to un-finish it. |
 | The Kobo sits at a **lower percentage than Colophon** and re-syncing never fixes it; log shows repeated `dropped (monotonic/older)` | Two separate causes, both needed fixing. (1) Stale `read_location_json` paired with a newer `read_progress` — the device obeys the location and reports its percentage back, which furthest-read-wins rejects *(v1.41.0)*. (2) Even with a correct DTO, the device discards it while its own `LastModified` is newer than ours *(v1.41.1)*. Compare `GET …/state`'s `LastModified` against `DateLastRead` on the device. |
+| A reader that was **only woken** takes over the position / the other reader's place is lost | The report must be a move (v1.65.0). Check the device's `device_positions` row, and the log for `has not moved since its last report`. For a KOSync reader that had adopted our position, see the known limitation. |
 | The **same book appears twice** on the device | Two different files of it are in the library (a re-download, a better scan). Check the duplicate-cleanup UI — a rename or move can no longer cause this (v1.43.0). |
 | A book **read on the Kobo** never reaches Colophon, and the device shows only one (correct-looking) copy | A second, **withdrawn** entitlement (`___UserID = 'removed'`, hidden from the library) is the one that recorded the reading, under a UUID Colophon never minted. Grep the log for `unknown book UUID`; confirm in `KoboReader.sqlite`; delete the hidden row. |
 | A book "**re-downloads**" when you open it | Check `IsDownloaded` on the device first — a cloud entitlement that was never fetched downloads on first open. That is not a re-download and not a bug. A real re-download means `content_updated_at` moved (see above). |
@@ -390,8 +391,10 @@ Write paths (`services/reading_state.py:record_position`):
 - Reader `POST /reader/<id>/progress` — always, even when
   `apply_reading_state` dropped the progress. `at` is the client's `savedAt`
   (distrusted if more than 5 min in the future), else server time.
-- Kobo state PUT — whenever the span resolves to an offset (needs the KEPUB),
-  **including when the progress was dropped** (v1.64.2). Until then a dropped
+- Kobo state PUT — when the device has moved since its own last report
+  (v1.65.0, see "A report must be a move") and the span resolves to an offset
+  (needs the KEPUB), **including when the progress was dropped** (v1.64.2).
+  Until then a dropped
   PUT recorded nothing, and because the Kobo and a KOSync device put different
   percentages on the same sentence, reading on past another reader's spot on
   the Kobo arrived as "lower" and the position was lost with it. `at` is the
@@ -437,7 +440,9 @@ is obeyed whenever it is ahead. Hence the rules:
   reduced to chapter level (`location_for_percent`, offset `None`). A
   mistranslated pointer can therefore never move the reader to another
   chapter.
-- Progress goes through `apply_reading_state` (furthest-read-wins),
+- **PUT: an upload identical to the device's previous one is ignored**
+  (v1.65.0) — neither progress nor position is written.
+- Otherwise progress goes through `apply_reading_state` (furthest-read-wins),
   position through `record_position` (origin `kosync`, server time — the
   device sends no timestamp). The Kobo location is derived from the exact
   offset (`location_for_offset`, needs the KEPUB) or cleared, as the browser
@@ -467,6 +472,68 @@ device keeps reporting the old hash after Colophon rewrites the file. A miss
 re-indexes every changed EPUB (one `stat` each) and retries; a hash claimed by
 two books resolves to nothing. Unknown documents are acknowledged and dropped
 with a `WARNING`, like a foreign Kobo UUID.
+
+## A report must be a move (v1.65.0)
+
+**The field case (2026-12-28).** Position is last-write-wins by `at`. A Kobo
+parked on the same spot since October synced; its progress was dropped
+(23 % < 44.07 %), but the PUT carried a fresh `LastModified`, so since v1.64.2
+its position overwrote the one a KOSync reader had written seconds earlier.
+Measured that day: two consecutive Kobo PUTs carried the identical `Location`
+(same `Source` and `Value`). The first said 23 %, the second 44 % (it had
+adopted our percentage) from the same spot, both with a `LastModified` at or
+after our stamp. So neither the percentage nor the timestamp says whether a
+device has been read on. Only "the Location differs from what this same device
+reported last time" does.
+
+**The rule.** A device's report counts as a new position only if that device
+has moved since its own previous report. The browser reader, the USB import
+and reset are not affected.
+
+**The memory.** `device_positions` (`services/device_positions.py`), one row
+per (`device_kind` `kobo`/`reader`, `device_id`, `library_item_id`). `place` is
+the Kobo's normalised `Source#Value`, or the KOSync XPointer exactly as sent.
+It is only ever compared with the same device's next report. `book_uid` guards
+against a reused item id. Revoking a device (`revoke_device`, both kinds)
+deletes its rows, for the reason the Kobo ledger is dropped there: SQLite
+reuses a rowid, and the next device paired must not inherit the memory.
+
+**Verdicts** (`classify`):
+
+| Verdict | Meaning | Kobo | KOSync |
+|---|---|---|---|
+| `first` | no row for this book | recorded | applied |
+| `moved` | differs from last report | recorded | applied |
+| `same` | identical to last report | not recorded | ignored entirely |
+| `unknown` | seeded row, `place` NULL | recorded only over no position or a `kobo` one | — (readers are not seeded) |
+
+**Echo (Kobo).** If the stored position translates (`location_for_offset`) to
+the very span the Kobo reports, the device is standing where we already are: it
+adopted what we sent, or this is its own earlier report. Nothing is recorded,
+so the exact offset and its origin are kept, and this rule re-asserts nothing
+(the v1.41.1 re-assert on a dropped PUT is unchanged).
+
+**Re-assert (Kobo).** A report that is not a move (and not an echo), while the
+server holds a position, means the device is parked somewhere else.
+`read_last_modified` is set to now, also when the PUT's progress was applied,
+so the next sync out-ranks the device's copy and it goes to the latest
+position. Status and progress still go through `apply_reading_state` as before:
+status transitions from an unmoved device matter.
+
+**Seeding.** When the table is first created, every `kobo_book_states` row gets
+a `device_positions` row with `place` NULL: the Kobo already had that book, so
+its first report says nothing about movement. A book that reaches a device
+later has no row, so its first report counts as a move; if the device merely
+stands where we sent it, the echo check catches that.
+
+**Why not `kobo_book_states.current_bookmark`.** Ledger rows are deleted by
+`clear_ledger` (Force full resync) and `forget_items`, and their existence
+decides `NewEntitlement` vs `Changed*`, so the PUT handler must never create
+one.
+
+**Known limitation.** A KOSync device that adopted our position and later
+uploads it unread (CrossPoint only uploads when it is ahead) is seen as a move,
+because the pointer it sends back is not the string we served.
 
 ## Footgun
 
@@ -507,3 +574,5 @@ path overrides instead.
   never progress, is served; status never escalates past Reading.
 - **v1.64.2** — the Kobo PUT records the position even when the progress is
   dropped, and the Kobo DTO sends the position rather than the high-water span.
+- **v1.65.0** — a Kobo/KOSync report is a position only if the device moved
+  since its own last one (`device_positions`, `services/device_positions.py`).

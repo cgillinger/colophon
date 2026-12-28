@@ -30,6 +30,7 @@ from flask import (
 from sqlalchemy import or_, text
 
 from app.models import LibraryItem, db
+from app.services.device_positions import classify, remember
 from app.services.kobo_auth import find_device_by_token, touch_device
 from app.services.kobo_kepub import convert_epub_to_kepub
 from app.services.kobo_location import location_for_offset, location_for_percent, range_for_source
@@ -1190,26 +1191,65 @@ def update_reading_state(device, book_id):
     # different scales: the Kobo calls a sentence 18 % that a KOSync device
     # called 19.4 %, so reading on past it still arrives as "lower" and is
     # dropped. Recording the position only on an applied PUT threw away every
-    # page read on the Kobo after another reader had been there. Only with a
-    # resolvable span (needs the KEPUB); otherwise the reader falls back to
-    # _resume_anchor as before.
+    # page read on the Kobo after another reader had been there.
+    #
+    # But a report is not a position unless the device has moved: a Kobo
+    # parked since October synced and took the position back from another
+    # reader, with nothing in its percentage or timestamp to tell
+    # (services/device_positions.py). Recording also needs a resolvable span
+    # (the KEPUB); otherwise the reader falls back to _resume_anchor as before.
     if incoming_location and incoming_location.get("Source") and incoming_location.get("Value"):
         from app.services.kobo_location import offset_for_span
         from app.services.page_map import load_page_map, page_for_position
         from app.services.reading_state import record_position
 
         pos_source = posixpath.normpath(str(incoming_location["Source"]).split("#", 1)[0])
-        pos_offset = offset_for_span(item, incoming_location["Source"], incoming_location["Value"])
-        if pos_offset is not None:
-            at_dt = incoming_mod or datetime.utcnow()
-            record_position(
-                item,
-                source=pos_source,
-                offset=pos_offset,
-                percent=_as_float(progress),
-                at_ms=int((at_dt - datetime(1970, 1, 1)).total_seconds() * 1000),
-                origin="kobo",
-                page=page_for_position(load_page_map(item, build=False), pos_source, pos_offset),
+        place = f"{pos_source}#{incoming_location['Value']}"
+        verdict = classify("kobo", device.id, item, place)
+        server_pos = read_position(item)  # before anything is written
+        remember("kobo", device.id, item, place)
+
+        # Standing on the span of the position we already hold: the device
+        # adopted what we sent (or this is its own earlier report). Keep ours,
+        # which is exact where a span start is not.
+        echo = False
+        if server_pos and server_pos.get("source") and server_pos.get("offset") is not None:
+            held = location_for_offset(item, server_pos["source"], int(server_pos["offset"]))
+            echo = held is not None and (
+                held["Source"], str(held["Value"])
+            ) == (pos_source, str(incoming_location["Value"]))
+
+        # A book the device had before device_positions existed tells us
+        # nothing about movement, so it may only replace a Kobo position.
+        unmoved = verdict == "same" or (
+            verdict == "unknown"
+            and server_pos is not None
+            and server_pos.get("origin") != "kobo"
+        )
+        if not echo and not unmoved:
+            pos_offset = offset_for_span(item, incoming_location["Source"], incoming_location["Value"])
+            if pos_offset is not None:
+                at_dt = incoming_mod or datetime.utcnow()
+                record_position(
+                    item,
+                    source=pos_source,
+                    offset=pos_offset,
+                    percent=_as_float(progress),
+                    at_ms=int((at_dt - datetime(1970, 1, 1)).total_seconds() * 1000),
+                    origin="kobo",
+                    page=page_for_position(load_page_map(item, build=False), pos_source, pos_offset),
+                )
+        elif not echo and server_pos and server_pos.get("source"):
+            # Parked somewhere other than the latest position, so it has to be
+            # sent there: the Kobo only takes a state newer than its own. Set
+            # after apply_reading_state, so it also wins when the PUT applied.
+            # Both return paths below commit.
+            item.read_last_modified = datetime.utcnow()
+            logger.info(
+                "Kobo state PUT: book_id=%s device=%s has not moved since its "
+                "last report — keeping the position from %s and re-asserting "
+                "so the device goes there",
+                book_id, device.name, server_pos.get("origin"),
             )
 
     if not applied:
@@ -1227,9 +1267,9 @@ def update_reading_state(device, book_id):
         # copy. Without this the two never converge: we refuse its lower
         # progress, it refuses our older timestamp, and every re-sync repeats
         # the standoff. Progress, status and the stored Location are untouched
-        # — only the "as of when do we claim this" marker moves (the position
-        # recorded above is the device's own, so what goes back is where it
-        # already is).
+        # — only the "as of when do we claim this" marker moves. What goes back
+        # is the latest position: the device's own if it was recorded above,
+        # otherwise the one it has to move to.
         if incoming_mod is None or not item.read_last_modified or (
             incoming_mod >= item.read_last_modified
         ):

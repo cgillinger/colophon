@@ -76,12 +76,17 @@ def revoke_device(device_id: int) -> bool:
     a brand-new Kobo had already seen the whole library and ship every book as
     a *change* rather than as new, leaving it with nothing to download.
     """
-    from app.models import KoboBookState
+    from app.models import DevicePosition, KoboBookState
 
     device = KoboDevice.query.get(device_id)
     if device is None:
         return False
     KoboBookState.query.filter_by(device_id=device_id).delete(
+        synchronize_session=False
+    )
+    # Same reason: the next device paired must not inherit what this one
+    # last reported (services/device_positions.py).
+    DevicePosition.query.filter_by(device_kind="kobo", device_id=device_id).delete(
         synchronize_session=False
     )
     db.session.delete(device)

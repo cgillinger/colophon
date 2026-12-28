@@ -60,6 +60,20 @@ Two things to check:
 
 ---
 
+## [1.65.0] — 2026-12-28
+
+### Fixed
+- **A reader you had only woken could take over your place.** Syncing a Kobo
+  that had been parked on the same page for months could overwrite the place
+  you had just reached on another reader. A Kobo or KOSync reader now only
+  changes where you are when it has actually moved since its own last sync,
+  and a parked Kobo is sent to your latest place instead.
+
+### Changed
+- The database gains a small table remembering what each reader last reported.
+  It is added automatically on first start. For books a Kobo already holds, its
+  first sync after the upgrade does not replace a place set by another reader.
+
 ## [1.64.2] — 2026-10-29
 
 ### Fixed

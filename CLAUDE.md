@@ -3,7 +3,7 @@
 
 ## What is this?
 
-Colophon is a self-hosted e-book metadata manager. Flask + Gunicorn + SQLite, running in Docker. Single-user, hobby project. Version 1.64.3.
+Colophon is a self-hosted e-book metadata manager. Flask + Gunicorn + SQLite, running in Docker. Single-user, hobby project. Version 1.65.0.
 
 The reasoning behind the rules in this file lives in `docs/design-decisions.md` (per feature, per version). Read the relevant section there before changing one of the areas listed under "Load-bearing invariants".
 
@@ -36,7 +36,7 @@ Use `--no-cache` every time. Docker layer cache has caused silent regressions be
 wsgi.py                         # Gunicorn entry: from app import create_app
 app/
   __init__.py                   # create_app(), blueprint registration, Babel, DB init
-  models.py                     # LibraryItem, Author/AuthorAlias, BookAuthor/AuthorSplitRule, KoboDevice, KoboBookState, ReaderDevice, KosyncDocument
+  models.py                     # LibraryItem, Author/AuthorAlias, BookAuthor/AuthorSplitRule, KoboDevice, KoboBookState, ReaderDevice, DevicePosition, KosyncDocument
   version.py                    # __version__ (single source)
   paths.py / config.py          # Path constants / Flask Config (env vars)
   routes/                       # metadata, authors, scan, settings, kobo, reader, opds, kosync, helpers
@@ -58,6 +58,7 @@ app/
     reading_state.py            # Shared monotonic reading-state writer (Kobo + reader + KOSync)
     page_map.py                 # Virtual page map (1500 dense chars/page) + print page-list labels
     koreader_xpath.py, kosync_documents.py, reader_devices.py   # OPDS/KOSync e-readers
+    device_positions.py      # Last report per reader; an unmoved device sets no position
     dictionaries.py             # Reader word lookup (on-demand StarDict)
   templates/                    # _layout, bulk_metadata (main view, Jinja shell only), metadata*, settings_*, authors, reader, offline
   translations/sv/              # Swedish .po
@@ -113,7 +114,8 @@ Each line is binding; the story behind it is in `docs/design-decisions.md` under
 - Adding a column to `kobo_book_states` = model + `CREATE TABLE` in `database.py` + `ALTER TABLE` + backfill (NULL `sent_*` reads as "newer" and re-ships everything).
 - `book_uid` is the device-facing identity (not the PK); existing rows are `"book-<id>"`.
 
-**Reader, reading state, OPDS/KOSync (v1.5.0–v1.64.0)**
+**Reader, reading state, OPDS/KOSync (v1.5.0–v1.65.0)**
+- A Kobo/KOSync PUT records a position only when that device moved since its own last report (`services/device_positions.py`); never key this on percent or timestamp, and `kobo_book_states` is not its store.
 - One writer for reading state: `services/reading_state.py:apply_reading_state()` (Kobo PUT, `/reader/<id>/progress`, KOSync). *Progress* is furthest-read-wins; *position* (`read_position_json`) is last-write-wins. Rules and triage: `docs/kobo-reading-state-sync.md` — read before touching `reading_state.py` or the Kobo PUT/DTO paths.
 - Exact position = non-whitespace characters into the chapter (`kobo_location.py`); when unresolvable, fall back to percent and **clear** the stored location (`clear_location=True`).
 - Virtual page = 1500 dense characters (`page_map.py`); `reader.js` `pageOf`/`anchorForPage`/`printPageAt` must stay in lockstep. The page map is in the offline `cacheBook` asset list.
@@ -141,7 +143,7 @@ Each line is binding; the story behind it is in `docs/design-decisions.md` under
 
 ## Models
 
-Nine tables in `app/models.py`: `library_items` (catalogue; `book_uid`, `manual_metadata`, `cover_locked`, `group_key`, `pipeline_status`, `author_id`/`author_status` reset by a `before_flush` listener on `author` edits), `authors` + `author_aliases` (`docs/author-authority-design.md`), `book_authors` + `author_split_rules` (multi-author, position 0 mirrored in `author_id`), `kobo_devices`, `kobo_book_states` (the ledger), `reader_devices` (OPDS/KOSync, carries `language`), `kosync_documents` (index, rebuilt lazily on miss).
+Ten tables in `app/models.py`: `library_items` (catalogue; `book_uid`, `manual_metadata`, `cover_locked`, `group_key`, `pipeline_status`, `author_id`/`author_status` reset by a `before_flush` listener on `author` edits), `authors` + `author_aliases` (`docs/author-authority-design.md`), `book_authors` + `author_split_rules` (multi-author, position 0 mirrored in `author_id`), `kobo_devices`, `kobo_book_states` (the ledger), `reader_devices` (OPDS/KOSync, carries `language`), `device_positions` (what each reader last reported), `kosync_documents` (index, rebuilt lazily on miss).
 
 ## Tech stack
 
